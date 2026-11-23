@@ -284,6 +284,7 @@ mod m20261223_000001_create_alert_leases;
 mod m20261224_000001_delete_cli_ai_toolsets;
 mod m20261225_000001_add_agent_to_ai_chat_turns;
 mod m20261225_000001_create_autoresolve_tables;
+mod m20261225_000001_status_page_domain_holders;
 mod m20261225_000002_add_first_event_at_to_ai_chat_turns;
 mod m20261225_000003_add_health_to_org_ai_toolsets;
 mod m20261225_000004_create_ai_grants;
@@ -310,6 +311,7 @@ mod workflow_folder_id;
 pub(crate) use m20261021_000001_create_public_dashboards::forget_draft_migrations;
 pub(crate) use m20261218_000001_add_security_case_to_alert_incidents::forget_renamed_migrations;
 pub(crate) use m20261225_000001_add_agent_to_ai_chat_turns::forget_renamed_ai_migrations;
+pub(crate) use m20261225_000001_status_page_domain_holders::settle_duplicates;
 
 #[cfg(any(test, feature = "test-utils"))]
 pub(crate) async fn create_public_dashboards_schema_for_test(
@@ -467,6 +469,21 @@ pub(crate) async fn create_slo_tables_for_test(
         .up(&manager)
         .await?;
     m20261009_000004_add_kind_to_slo_backfill_jobs::Migration
+        .up(&manager)
+        .await
+}
+
+/// The claim table as the migrations leave it, for tests in any crate.
+#[cfg(any(test, feature = "test-utils"))]
+pub(crate) async fn create_status_page_custom_domains_table(
+    db: &sea_orm::DatabaseConnection,
+) -> Result<(), DbErr> {
+    use sea_orm_migration::MigrationTrait;
+    let manager = SchemaManager::new(db);
+    m20260825_000001_create_status_page_custom_domains::Migration
+        .up(&manager)
+        .await?;
+    m20261225_000001_status_page_domain_holders::Migration
         .up(&manager)
         .await
 }
@@ -1016,6 +1033,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261127_000002_create_ai_memory::Migration),
             Box::new(m20261127_000003_add_flags_to_ai_memory_revisions::Migration),
             Box::new(m20261127_000004_ai_memory_replication::Migration),
+            Box::new(m20261225_000001_status_page_domain_holders::Migration),
         ]
     }
 }
@@ -1176,6 +1194,7 @@ mod tests {
         (175, "m20261127_000002_create_ai_memory"),
         (176, "m20261127_000003_add_flags_to_ai_memory_revisions"),
         (177, "m20261127_000004_ai_memory_replication"),
+        (178, "m20261225_000001_status_page_domain_holders"),
     ];
 
     // Two branches that each claim the next version merge cleanly, so a reused number must fail
