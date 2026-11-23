@@ -305,6 +305,7 @@ mod m20261226_000001_add_oncall_team_to_incident_integrations;
 mod m20261226_000001_create_autoresolve_corrections;
 mod m20261226_000001_status_page_domain_store;
 mod m20261227_000001_add_autoresolve_plan_history;
+mod m20261227_000001_status_page_domain_manager;
 mod m20261228_000001_add_autoresolve_run_incident;
 /// Shared body of the two `folder_id` migrations above; not a migration itself.
 mod workflow_folder_id;
@@ -489,6 +490,9 @@ pub(crate) async fn create_status_page_custom_domains_table(
         .up(&manager)
         .await?;
     m20261226_000001_status_page_domain_store::Migration
+        .up(&manager)
+        .await?;
+    m20261227_000001_status_page_domain_manager::Migration
         .up(&manager)
         .await
 }
@@ -1040,6 +1044,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261127_000004_ai_memory_replication::Migration),
             Box::new(m20261225_000001_status_page_domain_holders::Migration),
             Box::new(m20261226_000001_status_page_domain_store::Migration),
+            Box::new(m20261227_000001_status_page_domain_manager::Migration),
         ]
     }
 }
@@ -1202,6 +1207,7 @@ mod tests {
         (177, "m20261127_000004_ai_memory_replication"),
         (178, "m20261225_000001_status_page_domain_holders"),
         (179, "m20261226_000001_status_page_domain_store"),
+        (180, "m20261227_000001_status_page_domain_manager"),
     ];
 
     // Two branches that each claim the next version merge cleanly, so a reused number must fail
