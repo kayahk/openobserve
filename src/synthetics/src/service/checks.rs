@@ -2883,7 +2883,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_first_latch_makes_edit_reads_write_only_before_any_save() {
-        use infra::table::secret_store_job_markers::Entity;
+        use infra::table::entity::kv_store::Entity;
         use sea_orm::{ConnectionTrait, Schema};
 
         use super::{META_ORG, SYNTHETICS_WRITE_ONLY, get_marker_in, write_only_reads_in};
@@ -2913,7 +2913,7 @@ mod tests {
     /// record, and writes the marker for the nodes after it.
     #[tokio::test]
     async fn a_stale_gate_view_redacts_once_the_latch_is_on_record() {
-        use infra::table::secret_store_job_markers::Entity;
+        use infra::table::entity::kv_store::Entity;
         use sea_orm::{ConnectionTrait, Schema};
 
         use super::{META_ORG, SYNTHETICS_WRITE_ONLY, get_marker_in, write_only_reads_in};
@@ -2935,7 +2935,7 @@ mod tests {
 
     #[tokio::test]
     async fn only_a_committed_latched_save_sets_the_deployment_marker() {
-        use infra::table::secret_store_job_markers::Entity;
+        use infra::table::entity::kv_store::Entity;
         use sea_orm::{ConnectionTrait, Schema};
 
         use super::{META_ORG, SYNTHETICS_WRITE_ONLY, WriteOnlySave, get_marker_in, persist_check};
@@ -2997,7 +2997,7 @@ mod tests {
 
     #[tokio::test]
     async fn keep_uses_the_current_row_and_refusal_rolls_back_the_edit() {
-        use infra::table::secret_store_job_markers::Entity;
+        use infra::table::entity::kv_store::Entity;
         use sea_orm::{ConnectionTrait, Schema};
 
         use super::{SlotRefusal, WriteOnlySave, persist_check};

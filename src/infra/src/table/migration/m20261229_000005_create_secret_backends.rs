@@ -27,7 +27,6 @@ impl MigrationTrait for Migration {
             secret_backends(),
             secret_backend_identities(),
             secret_identity_jobs(),
-            secret_backend_readiness(),
         ] {
             manager.create_table(table).await?;
         }
@@ -72,7 +71,6 @@ impl MigrationTrait for Migration {
             }
         }
         for table in [
-            "secret_backend_readiness",
             "secret_identity_jobs",
             "secret_backend_identities",
             "secret_backends",
@@ -111,6 +109,11 @@ enum SecretBackends {
     UpdatedBy,
     CreatedAt,
     UpdatedAt,
+    ReadyBackendRev,
+    ReadyIdentityRev,
+    ReadyAt,
+    ReadyNextIdentityRev,
+    ReadyNextAt,
 }
 
 #[derive(DeriveIden, Clone, Copy)]
@@ -155,16 +158,6 @@ enum SecretIdentityJobs {
     UpdatedAt,
 }
 
-#[derive(DeriveIden, Clone, Copy)]
-enum SecretBackendReadiness {
-    Table,
-    OrgId,
-    BackendId,
-    IdentityRev,
-    BackendRev,
-    PassedAt,
-}
-
 fn s(col: impl IntoIden, len: u32) -> ColumnDef {
     ColumnDef::new(col).string_len(len).not_null().to_owned()
 }
@@ -200,6 +193,11 @@ fn secret_backends() -> TableCreateStatement {
         .col(s(T::UpdatedBy, 256))
         .col(b(T::CreatedAt))
         .col(b(T::UpdatedAt))
+        .col(s(T::ReadyBackendRev, 27).default(""))
+        .col(s(T::ReadyIdentityRev, 64).default(""))
+        .col(b(T::ReadyAt).default(0))
+        .col(s(T::ReadyNextIdentityRev, 64).default(""))
+        .col(b(T::ReadyNextAt).default(0))
         .to_owned()
 }
 
@@ -249,25 +247,6 @@ fn secret_identity_jobs() -> TableCreateStatement {
         .col(s_nullable(T::Error, 256))
         .col(b(T::CreatedAt))
         .col(b(T::UpdatedAt))
-        .to_owned()
-}
-
-fn secret_backend_readiness() -> TableCreateStatement {
-    use SecretBackendReadiness as T;
-    Table::create()
-        .table(T::Table)
-        .if_not_exists()
-        .col(s(T::OrgId, 256))
-        .col(s(T::BackendId, 27))
-        .col(s(T::IdentityRev, 64))
-        .col(s(T::BackendRev, 27))
-        .col(b(T::PassedAt))
-        .primary_key(
-            Index::create()
-                .col(T::OrgId)
-                .col(T::BackendId)
-                .col(T::IdentityRev),
-        )
         .to_owned()
 }
 
@@ -328,10 +307,7 @@ mod tests {
 
     use super::*;
     use crate::table::{
-        entity::{
-            secret_backend_identities, secret_backend_readiness, secret_backends,
-            secret_identity_jobs,
-        },
+        entity::{secret_backend_identities, secret_backends, secret_identity_jobs},
         testing::meta_store,
     };
 
@@ -356,7 +332,6 @@ mod tests {
         check_entity(&manager, secret_backends::Entity).await;
         check_entity(&manager, secret_backend_identities::Entity).await;
         check_entity(&manager, secret_identity_jobs::Entity).await;
-        check_entity(&manager, secret_backend_readiness::Entity).await;
         for (table, column, _) in added_columns() {
             assert!(
                 manager.has_column(table, column).await.unwrap(),
@@ -418,7 +393,6 @@ mod tests {
                 "secret_backends",
                 "secret_backend_identities",
                 "secret_identity_jobs",
-                "secret_backend_readiness",
             ] {
                 assert!(!manager.has_table(table).await.unwrap(), "{table}");
             }

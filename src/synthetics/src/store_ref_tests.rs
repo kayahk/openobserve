@@ -596,13 +596,20 @@ async fn origins_backfill_task_writes_its_marker_after_durable_latch() {
     in_child(
         "origins_backfill_task_writes_its_marker_after_durable_latch",
         || async {
-            use infra::table::secret_store_job_markers::{self as markers, Column};
+            use infra::table::{
+                entity::kv_store::{Column, Entity},
+                secret_store_job_markers as markers,
+            };
             use sea_orm::{ColumnTrait, QueryFilter};
 
             let _store = Store::new().await;
-            markers::Entity::delete_many()
+            Entity::delete_many()
                 .filter(Column::OrgId.eq(META_ORG))
-                .filter(Column::Job.is_in([markers::ORIGINS_BACKFILL, SYNTHETICS_WRITE_ONLY]))
+                .filter(
+                    Column::Key.is_in(
+                        [markers::ORIGINS_BACKFILL, SYNTHETICS_WRITE_ONLY].map(markers::key),
+                    ),
+                )
                 .exec(get_orm_client_rw().await)
                 .await
                 .unwrap();
@@ -626,7 +633,10 @@ async fn origins_backfill_task_writes_its_marker_after_durable_latch() {
 }
 
 async fn unlatched_store() -> Store {
-    use infra::table::secret_store_job_markers::{self as markers, Column};
+    use infra::table::{
+        entity::kv_store::{Column, Entity},
+        secret_store_job_markers as markers,
+    };
     use sea_orm::{ColumnTrait, QueryFilter};
 
     let store = Store::new().await;
@@ -637,9 +647,11 @@ async fn unlatched_store() -> Store {
     )
     .await
     .unwrap();
-    markers::Entity::delete_many()
+    Entity::delete_many()
         .filter(Column::OrgId.eq(META_ORG))
-        .filter(Column::Job.is_in([markers::ORIGINS_BACKFILL, SYNTHETICS_WRITE_ONLY]))
+        .filter(
+            Column::Key.is_in([markers::ORIGINS_BACKFILL, SYNTHETICS_WRITE_ONLY].map(markers::key)),
+        )
         .exec(get_orm_client_rw().await)
         .await
         .unwrap();

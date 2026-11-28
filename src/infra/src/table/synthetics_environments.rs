@@ -426,7 +426,7 @@ mod tests {
             .await
             .unwrap();
         db.execute(
-            backend.build(&schema.create_table_from_entity(secret_store_job_markers::Entity)),
+            backend.build(&schema.create_table_from_entity(crate::table::entity::kv_store::Entity)),
         )
         .await
         .unwrap();

@@ -1155,9 +1155,10 @@ mod tests {
         }
 
         async fn drop_markers(&self) {
-            markers::Entity::delete_many()
-                .filter(markers::Column::OrgId.eq(META_ORG))
-                .filter(markers::Column::Job.is_in([self.ran.as_str(), self.scanned.as_str()]))
+            use crate::table::entity::kv_store::{Column, Entity};
+            Entity::delete_many()
+                .filter(Column::OrgId.eq(META_ORG))
+                .filter(Column::Key.is_in([markers::key(&self.ran), markers::key(&self.scanned)]))
                 .exec(get_orm_client_rw().await)
                 .await
                 .unwrap();

@@ -25,7 +25,7 @@ const KIND_NAME_SQL: &str = "CREATE INDEX IF NOT EXISTS org_secrets_org_kind_nam
                              org_secrets (org_id, kind, name, id) WHERE state IN \
                              ('active','deleted')";
 
-pub(crate) const TABLES: [&str; 9] = [
+pub(crate) const TABLES: [&str; 7] = [
     "org_secrets",
     "org_secret_values",
     "org_secret_consumers",
@@ -33,8 +33,6 @@ pub(crate) const TABLES: [&str; 9] = [
     "secret_dependencies",
     "secret_consumer_auth",
     "secret_aliases",
-    "org_secret_value_status",
-    "secret_arrival_pending",
 ];
 
 #[derive(DeriveMigrationName)]
@@ -166,38 +164,6 @@ enum SecretAliases {
     ExpiresAt,
 }
 
-#[derive(DeriveIden, Clone, Copy)]
-enum OrgSecretValueStatus {
-    Table,
-    SecretId,
-    OrgId,
-    EnvId,
-    EnvIncarnation,
-    Region,
-    State,
-    Source,
-    ValueVersion,
-    UpdatedBy,
-    UpdatedAt,
-}
-
-#[derive(DeriveIden, Clone, Copy)]
-enum SecretArrivalPending {
-    Table,
-    OrgId,
-    ConsumerType,
-    ConsumerId,
-    SavedBy,
-    Refs,
-    Op,
-    RemovedEnvs,
-    ArrivalMac,
-    Reason,
-    Attempts,
-    NextAt,
-    ReceivedAt,
-}
-
 /// Creates every table and index; shared by the migration and the tests.
 pub(crate) async fn create_all<C: ConnectionTrait>(conn: &C) -> Result<(), DbErr> {
     let backend = conn.get_database_backend();
@@ -236,7 +202,7 @@ fn b_default(col: impl IntoIden) -> ColumnDef {
     b(col).default(0).to_owned()
 }
 
-fn tables() -> [TableCreateStatement; 9] {
+fn tables() -> [TableCreateStatement; 7] {
     [
         org_secrets(),
         org_secret_values(),
@@ -245,8 +211,6 @@ fn tables() -> [TableCreateStatement; 9] {
         secret_dependencies(),
         secret_consumer_auth(),
         secret_aliases(),
-        org_secret_value_status(),
-        secret_arrival_pending(),
     ]
 }
 
@@ -396,57 +360,6 @@ fn secret_aliases() -> TableCreateStatement {
         .to_owned()
 }
 
-fn org_secret_value_status() -> TableCreateStatement {
-    use OrgSecretValueStatus as T;
-    Table::create()
-        .table(T::Table)
-        .if_not_exists()
-        .col(s(T::SecretId, 27))
-        .col(s(T::OrgId, 256))
-        .col(s(T::EnvId, 256))
-        .col(s_default(T::EnvIncarnation, 27, ""))
-        .col(s(T::Region, 64))
-        .col(s(T::State, 16))
-        .col(s(T::Source, 16))
-        .col(b(T::ValueVersion))
-        .col(s(T::UpdatedBy, 256))
-        .col(b(T::UpdatedAt))
-        .primary_key(
-            Index::create()
-                .col(T::SecretId)
-                .col(T::EnvId)
-                .col(T::EnvIncarnation)
-                .col(T::Region),
-        )
-        .to_owned()
-}
-
-fn secret_arrival_pending() -> TableCreateStatement {
-    use SecretArrivalPending as T;
-    Table::create()
-        .table(T::Table)
-        .if_not_exists()
-        .col(s(T::OrgId, 256))
-        .col(s(T::ConsumerType, 64))
-        .col(s(T::ConsumerId, 256))
-        .col(s(T::SavedBy, 256))
-        .col(t(T::Refs))
-        .col(s(T::Op, 8))
-        .col(t(T::RemovedEnvs))
-        .col(s(T::ArrivalMac, 64))
-        .col(s(T::Reason, 64))
-        .col(ColumnDef::new(T::Attempts).integer().not_null().default(0))
-        .col(b(T::NextAt))
-        .col(b(T::ReceivedAt))
-        .primary_key(
-            Index::create()
-                .col(T::OrgId)
-                .col(T::ConsumerType)
-                .col(T::ConsumerId),
-        )
-        .to_owned()
-}
-
 fn index(name: &str, table: impl IntoIden + 'static) -> IndexCreateStatement {
     Index::create()
         .if_not_exists()
@@ -523,25 +436,6 @@ fn indexes() -> Vec<IndexCreateStatement> {
         index("secret_aliases_secret_id_idx", SecretAliases::Table)
             .col(SecretAliases::SecretId)
             .to_owned(),
-        index(
-            "org_secret_value_status_org_id_secret_id_idx",
-            OrgSecretValueStatus::Table,
-        )
-        .col(OrgSecretValueStatus::OrgId)
-        .col(OrgSecretValueStatus::SecretId)
-        .to_owned(),
-        index(
-            "secret_arrival_pending_next_at_idx",
-            SecretArrivalPending::Table,
-        )
-        .col(SecretArrivalPending::NextAt)
-        .to_owned(),
-        index(
-            "secret_arrival_pending_org_id_idx",
-            SecretArrivalPending::Table,
-        )
-        .col(SecretArrivalPending::OrgId)
-        .to_owned(),
     ]
 }
 
@@ -772,21 +666,15 @@ mod tests {
             cols::<secret_dependencies::Entity>(),
             cols::<secret_consumer_auth::Entity>(),
             cols::<secret_aliases::Entity>(),
-            cols::<org_secret_value_status::Entity>(),
-            cols::<secret_arrival_pending::Entity>(),
-            cols::<secret_prescan_hits::Entity>(),
-            cols::<secret_store_job_markers::Entity>(),
         ];
         for (table, columns) in &all {
             assert!(table != "secret_reveal_log");
             assert!(!columns.iter().any(|c| c == "origin_cluster"), "{table}");
             let has = |c: &str| columns.iter().any(|x| x == c);
-            assert_eq!(has("region"), table == "org_secret_value_status", "{table}");
+            assert!(!has("region"), "{table}");
             assert_eq!(has("origin_region"), table == "org_secrets", "{table}");
         }
         let tables: Vec<&str> = all.iter().map(|(t, _)| t.as_str()).collect();
-        let mut expected: Vec<&str> = TABLES.to_vec();
-        expected.extend(super::super::m20261229_000002_create_secret_store_jobs::TABLES);
-        assert_eq!(tables, expected);
+        assert_eq!(tables, TABLES);
     }
 }

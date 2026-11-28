@@ -226,6 +226,11 @@ mod tests {
             updated_by: "actor".into(),
             created_at: 1,
             updated_at: 1,
+            ready_backend_rev: String::new(),
+            ready_identity_rev: String::new(),
+            ready_at: 0,
+            ready_next_identity_rev: String::new(),
+            ready_next_at: 0,
         }
     }
 

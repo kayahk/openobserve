@@ -553,8 +553,8 @@ mod tests {
     async fn seed_sqlite(dek: &[u8]) -> &'static DatabaseConnection {
         use config::meta::organization::OrganizationType;
         use infra::table::{
-            entity::{cipher_keys, synthetics_variables},
-            organizations as orgs, secret_store_job_markers,
+            entity::{cipher_keys, kv_store, synthetics_variables},
+            organizations as orgs,
         };
         use sea_orm::{ConnectionTrait, IntoActiveModel, Schema};
 
@@ -567,7 +567,7 @@ mod tests {
             schema.create_table_from_entity(organizations::Entity),
             schema.create_table_from_entity(synthetics_variables::Entity),
             schema.create_table_from_entity(cipher_keys::Entity),
-            schema.create_table_from_entity(secret_store_job_markers::Entity),
+            schema.create_table_from_entity(kv_store::Entity),
         ] {
             conn.execute(backend.build(&statement)).await.unwrap();
         }

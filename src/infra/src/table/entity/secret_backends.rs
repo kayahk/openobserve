@@ -40,6 +40,12 @@ pub struct Model {
     pub updated_by: String,
     pub created_at: i64,
     pub updated_at: i64,
+    /// Up to two passed identity revisions share this backend revision; empty means no pass.
+    pub ready_backend_rev: String,
+    pub ready_identity_rev: String,
+    pub ready_at: i64,
+    pub ready_next_identity_rev: String,
+    pub ready_next_at: i64,
 }
 
 impl ActiveModelBehavior for ActiveModel {}

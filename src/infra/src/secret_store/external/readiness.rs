@@ -19,31 +19,21 @@ use config::meta::secret_store::{
 };
 use parking_lot::RwLock;
 use sea_orm::{
-    ColumnTrait, Condition, ConnectionTrait, DatabaseBackend, EntityTrait, FromQueryResult,
-    QueryFilter, QuerySelect, Set, Statement, TransactionTrait, sea_query::OnConflict,
+    ColumnTrait, ConnectionTrait, DatabaseBackend, EntityTrait, FromQueryResult, QueryFilter,
+    QuerySelect, Statement, TransactionTrait,
 };
 
 use super::{admit_auth_mode, require_region_for};
-use crate::{
-    secret_store::mode,
-    table::{secret_backend_readiness as rows, secret_backends},
-};
+use crate::{secret_store::mode, table::secret_backends};
 
 const UNAVAILABLE: SecretErrorCode = SecretErrorCode::SecretUnavailable;
 const SELECT_BACKEND: &str = "
-    SELECT b.*, i.incarnation, i.next_incarnation, r.passed_at
+    SELECT b.*, i.incarnation, i.next_incarnation
     FROM secret_backends b
     JOIN organizations o ON o.identifier = b.org_id AND o.status = 'active'
         AND o.org_incarnation <> ''
     LEFT JOIN secret_backend_identities i ON i.org_id = b.org_id AND i.provider = b.kind
         AND b.auth_mode = 'mapped' AND i.state = 'active'
-    LEFT JOIN secret_backend_readiness r ON r.org_id = b.org_id AND r.backend_id = b.id
-        AND r.backend_rev = b.backend_rev
-        AND r.identity_rev = CASE b.auth_mode
-            WHEN 'static' THEN b.credential_rev
-            WHEN 'mapped' THEN $3 || ':' || i.incarnation
-            WHEN 'region_issuer' THEN $3 || ':' || $4
-        END
     WHERE b.org_id = $1 AND b.id = $2 AND b.state = 'active'";
 static ISSUER_KID: RwLock<Option<String>> = RwLock::new(None);
 
@@ -179,15 +169,15 @@ pub async fn withdraw_in<C: ConnectionTrait>(
     if scope == FailureScope::Locator || failure.is_transient() {
         return Ok(());
     }
-    rows::Entity::delete_many()
-        .filter(rows::Column::OrgId.eq(&target.backend.org_id))
-        .filter(rows::Column::BackendId.eq(&target.backend.id))
-        .filter(rows::Column::BackendRev.eq(&target.backend.backend_rev))
-        .filter(rows::Column::IdentityRev.eq(target.identity.identity_rev()))
-        .exec(conn)
-        .await
-        .map_err(|_| UNAVAILABLE)?;
-    Ok(())
+    secret_backends::withdraw_pass_in(
+        conn,
+        &target.backend.org_id,
+        &target.backend.id,
+        &target.backend.backend_rev,
+        &target.identity.identity_rev(),
+    )
+    .await
+    .map_err(|_| UNAVAILABLE)
 }
 
 async fn select_in<C: ConnectionTrait>(
@@ -201,12 +191,7 @@ async fn select_in<C: ConnectionTrait>(
         .query_one(Statement::from_sql_and_values(
             db,
             SELECT_BACKEND,
-            [
-                org.into(),
-                id.into(),
-                deployment.region.as_str().into(),
-                deployment.kid.clone().into(),
-            ],
+            [org.into(), id.into()],
         ))
         .await
         .map_err(|_| UNAVAILABLE)?
@@ -220,7 +205,8 @@ async fn select_in<C: ConnectionTrait>(
     let next: Option<String> = row
         .try_get("", "next_incarnation")
         .map_err(|_| UNAVAILABLE)?;
-    let passed_at: Option<i64> = row.try_get("", "passed_at").map_err(|_| UNAVAILABLE)?;
+    let passed = backend.ready_backend_rev == backend.backend_rev
+        && secret_backends::ready_pass(&backend, &identity.identity_rev()).is_some();
     Ok(Snapshot {
         target: ReadyBackend {
             backend,
@@ -230,7 +216,7 @@ async fn select_in<C: ConnectionTrait>(
         next_rev: next
             .filter(|s| !s.is_empty())
             .map(|s| format!("{}:{s}", deployment.region)),
-        passed: passed_at.is_some(),
+        passed,
     })
 }
 
@@ -267,36 +253,27 @@ async fn pass_in<C: TransactionTrait>(
     {
         return Err(UNAVAILABLE);
     }
-    rows::Entity::insert(rows::ActiveModel {
-        org_id: Set(org.to_owned()),
-        backend_id: Set(id.to_owned()),
-        backend_rev: Set(tested_backend_rev.to_owned()),
-        identity_rev: Set(tested_rev),
-        passed_at: Set(config::utils::time::now_micros()),
-    })
-    .on_conflict(
-        OnConflict::columns([
-            rows::Column::OrgId,
-            rows::Column::BackendId,
-            rows::Column::IdentityRev,
-        ])
-        .update_columns([rows::Column::BackendRev, rows::Column::PassedAt])
-        .to_owned(),
-    )
-    .exec_without_returning(&txn)
-    .await
-    .map_err(|_| UNAVAILABLE)?;
+    let backend = &snapshot.target.backend;
+    let kept = if backend.ready_backend_rev == tested_backend_rev {
+        secret_backends::ready_passes(backend)
+    } else {
+        Vec::new()
+    };
+    let now = config::utils::time::now_micros();
     // A mapped rotation can have two live passes until the provisioner switches every backend.
-    let retained = std::iter::once(current_rev).chain(snapshot.next_rev);
-    rows::Entity::delete_many()
-        .filter(rows::Column::OrgId.eq(org))
-        .filter(rows::Column::BackendId.eq(id))
-        .filter(
-            Condition::any()
-                .add(rows::Column::BackendRev.ne(tested_backend_rev))
-                .add(rows::Column::IdentityRev.is_not_in(retained)),
-        )
-        .exec(&txn)
+    let next = snapshot.next_rev.clone().filter(|rev| *rev != current_rev);
+    let passes: Vec<(String, i64)> = std::iter::once(current_rev)
+        .chain(next)
+        .filter_map(|rev| {
+            let at = if rev == tested_rev {
+                now
+            } else {
+                kept.iter().find(|(kept, _)| *kept == rev)?.1
+            };
+            Some((rev, at))
+        })
+        .collect();
+    secret_backends::write_passes_in(&txn, org, id, tested_backend_rev, &passes)
         .await
         .map_err(|_| UNAVAILABLE)?;
     txn.commit().await.map_err(|_| UNAVAILABLE)
@@ -305,7 +282,7 @@ async fn pass_in<C: TransactionTrait>(
 #[cfg(test)]
 mod tests {
     use config::{ider::ksuid, meta::organization::OrganizationType};
-    use sea_orm::{ActiveModelTrait, DatabaseConnection, sea_query::Expr};
+    use sea_orm::{ActiveModelTrait, DatabaseConnection, Set, sea_query::Expr};
 
     use super::*;
     use crate::{
@@ -467,7 +444,7 @@ mod tests {
         );
         assert!(f.snapshot().await.unwrap().ready().is_ok());
         assert!(
-            rows::get_in(f.conn, &f.org, &f.id, &old.identity.identity_rev())
+            secret_backends::get_ready_pass_in(f.conn, &f.org, &f.id, &old.identity.identity_rev())
                 .await
                 .unwrap()
                 .is_none()
@@ -504,10 +481,15 @@ mod tests {
         assert!(f.snapshot().await.unwrap().ready().is_err());
         let west = f.pass().await;
         assert!(
-            rows::get_in(f.conn, &f.org, &f.id, &east.identity.identity_rev())
-                .await
-                .unwrap()
-                .is_none()
+            secret_backends::get_ready_pass_in(
+                f.conn,
+                &f.org,
+                &f.id,
+                &east.identity.identity_rev()
+            )
+            .await
+            .unwrap()
+            .is_none()
         );
 
         let pending = ResolvedIdentity::Mapped {
@@ -535,10 +517,15 @@ mod tests {
         );
         f.pass().await;
         assert!(
-            rows::get_in(f.conn, &f.org, &f.id, &west.identity.identity_rev())
-                .await
-                .unwrap()
-                .is_none()
+            secret_backends::get_ready_pass_in(
+                f.conn,
+                &f.org,
+                &f.id,
+                &west.identity.identity_rev()
+            )
+            .await
+            .unwrap()
+            .is_none()
         );
     }
 

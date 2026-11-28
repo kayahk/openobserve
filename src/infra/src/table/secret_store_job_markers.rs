@@ -13,14 +13,19 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-//! `secret_store_job_markers`: `(job, org_id)` done markers, plus deployment-wide markers
-//! under `org_id = _meta`.
+//! Region-local run-once job markers: `kv_store` rows keyed `(org_id, KEY_PREFIX + job)` whose
+//! `updated_at` is the done time. Deployment-wide markers live under `org_id = _meta`.
 
-use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, Set, sea_query};
+use sea_orm::{
+    ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, Set,
+    sea_query::{self, Expr},
+};
 
-pub use super::entity::secret_store_job_markers::{ActiveModel, Column, Entity, Model};
+use super::entity::kv_store::{ActiveModel, Column, Entity};
 use crate::{db::get_orm_client_rw, errors::Error};
 
+/// Written to `kv_store` directly: `db::kv` replicates every write to the other regions.
+pub const KEY_PREFIX: &str = "secret-store/job/";
 /// `org_id` of a deployment-wide marker; org cleanup never deletes it.
 pub const META_ORG: &str = "_meta";
 pub const SYNTHETICS_WRITE_ONLY: &str = "synthetics_write_only";
@@ -32,16 +37,30 @@ pub const ALL_ORGS: &str = "_all";
 pub const FILL_ENV_INCARNATION: &str = "fill_env_incarnation";
 pub const FILL_ORG_INCARNATION: &str = "fill_org_incarnation";
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Marker {
+    pub org_id: String,
+    pub job: String,
+    pub done_at: i64,
+    pub value: Vec<u8>,
+}
+
 pub async fn get_marker_in<C: ConnectionTrait>(
     conn: &C,
     org_id: &str,
     job: &str,
-) -> Result<Option<Model>, Error> {
-    Ok(Entity::find()
+) -> Result<Option<Marker>, Error> {
+    let row = Entity::find()
         .filter(Column::OrgId.eq(org_id))
-        .filter(Column::Job.eq(job))
+        .filter(Column::Key.eq(key(job)))
         .one(conn)
-        .await?)
+        .await?;
+    Ok(row.map(|row| Marker {
+        org_id: row.org_id,
+        job: job.to_owned(),
+        done_at: row.updated_at,
+        value: row.value,
+    }))
 }
 
 /// Writes the marker unless one exists, so the first writer's `done_at` stands; true when
@@ -52,14 +71,20 @@ pub async fn insert_if_absent_in<C: ConnectionTrait>(
     job: &str,
     done_at: i64,
 ) -> Result<bool, Error> {
-    let row = ActiveModel {
-        job: Set(job.to_string()),
-        org_id: Set(org_id.to_string()),
-        done_at: Set(done_at),
-    };
-    let written = Entity::insert(row)
+    insert_value_if_absent_in(conn, org_id, job, done_at, &[]).await
+}
+
+/// [`insert_if_absent_in`] carrying the job's result as the marker value.
+pub async fn insert_value_if_absent_in<C: ConnectionTrait>(
+    conn: &C,
+    org_id: &str,
+    job: &str,
+    done_at: i64,
+    value: &[u8],
+) -> Result<bool, Error> {
+    let written = Entity::insert(row(org_id, job, done_at, value))
         .on_conflict(
-            sea_query::OnConflict::columns([Column::Job, Column::OrgId])
+            sea_query::OnConflict::columns([Column::OrgId, Column::Key])
                 .do_nothing()
                 .to_owned(),
         )
@@ -80,10 +105,10 @@ pub async fn claim_due_in<C: ConnectionTrait>(
         return Ok(true);
     }
     let res = Entity::update_many()
-        .col_expr(Column::DoneAt, sea_query::Expr::value(now))
+        .col_expr(Column::UpdatedAt, Expr::value(now))
         .filter(Column::OrgId.eq(org_id))
-        .filter(Column::Job.eq(job))
-        .filter(Column::DoneAt.lte(now.saturating_sub(min_gap)))
+        .filter(Column::Key.eq(key(job)))
+        .filter(Column::UpdatedAt.lte(now.saturating_sub(min_gap)))
         .exec(conn)
         .await?;
     Ok(res.rows_affected > 0)
@@ -95,15 +120,10 @@ pub async fn set_in<C: ConnectionTrait>(
     job: &str,
     done_at: i64,
 ) -> Result<(), Error> {
-    let row = ActiveModel {
-        job: Set(job.to_string()),
-        org_id: Set(org_id.to_string()),
-        done_at: Set(done_at),
-    };
-    Entity::insert(row)
+    Entity::insert(row(org_id, job, done_at, &[]))
         .on_conflict(
-            sea_query::OnConflict::columns([Column::Job, Column::OrgId])
-                .update_column(Column::DoneAt)
+            sea_query::OnConflict::columns([Column::OrgId, Column::Key])
+                .update_column(Column::UpdatedAt)
                 .to_owned(),
         )
         .exec_without_returning(conn)
@@ -121,9 +141,37 @@ pub async fn delete_by_org_in<C: ConnectionTrait>(conn: &C, org_id: &str) -> Res
     }
     let res = Entity::delete_many()
         .filter(Column::OrgId.eq(org_id))
+        .filter(Column::Key.starts_with(KEY_PREFIX))
         .exec(conn)
         .await?;
     Ok(res.rows_affected)
+}
+
+/// The `kv_store` key of `job`.
+pub fn key(job: &str) -> String {
+    format!("{KEY_PREFIX}{job}")
+}
+
+fn row(org_id: &str, job: &str, done_at: i64, value: &[u8]) -> ActiveModel {
+    ActiveModel {
+        org_id: Set(org_id.to_owned()),
+        key: Set(key(job)),
+        value: Set(value.to_vec()),
+        created_at: Set(done_at),
+        updated_at: Set(done_at),
+    }
+}
+
+/// A mocked marker row, for tests that stub the meta store.
+#[cfg(test)]
+pub(crate) fn mock_row(org_id: &str, job: &str, done_at: i64) -> super::entity::kv_store::Model {
+    super::entity::kv_store::Model {
+        org_id: org_id.to_owned(),
+        key: key(job),
+        value: Vec::new(),
+        created_at: done_at,
+        updated_at: done_at,
+    }
 }
 
 #[cfg(test)]
@@ -157,7 +205,7 @@ mod tests {
         assert!(get_marker_in(conn, META_ORG, &job).await.unwrap().is_some());
         Entity::delete_many()
             .filter(Column::OrgId.eq(META_ORG))
-            .filter(Column::Job.eq(job.as_str()))
+            .filter(Column::Key.eq(key(&job)))
             .exec(conn)
             .await
             .unwrap();

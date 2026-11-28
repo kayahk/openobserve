@@ -134,7 +134,7 @@ mod tests {
     use crate::table::testing::{meta_store, unique};
 
     /// Every store table-op module; each public op that takes an id also takes `org_id`.
-    const STORE_OP_SOURCES: [(&str, &str); 15] = [
+    const STORE_OP_SOURCES: [(&str, &str); 11] = [
         ("org_secrets", include_str!("org_secrets.rs")),
         ("org_secret_values", include_str!("org_secret_values.rs")),
         ("secret_backends", include_str!("secret_backends.rs")),
@@ -145,10 +145,6 @@ mod tests {
         (
             "secret_identity_jobs",
             include_str!("secret_identity_jobs.rs"),
-        ),
-        (
-            "secret_backend_readiness",
-            include_str!("secret_backend_readiness.rs"),
         ),
         (
             "org_secret_consumers",
@@ -164,18 +160,6 @@ mod tests {
             include_str!("secret_consumer_auth.rs"),
         ),
         ("secret_aliases", include_str!("secret_aliases.rs")),
-        (
-            "org_secret_value_status",
-            include_str!("org_secret_value_status.rs"),
-        ),
-        (
-            "secret_arrival_pending",
-            include_str!("secret_arrival_pending.rs"),
-        ),
-        (
-            "secret_prescan_hits",
-            include_str!("secret_prescan_hits.rs"),
-        ),
         (
             "secret_store_job_markers",
             include_str!("secret_store_job_markers.rs"),

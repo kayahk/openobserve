@@ -81,19 +81,15 @@ mod tests {
                 lambda_runner_contract: contract,
                 ..Default::default()
             };
-            let marker = markers::Model {
-                job: TOKENLESS_RECORDER.into(),
-                org_id: META_ORG.into(),
-                done_at: 100,
-            };
+            let marker = markers::mock_row(META_ORG, TOKENLESS_RECORDER, 100);
             let conn = MockDatabase::new(DatabaseBackend::Postgres)
                 .append_query_results([vec![marker]])
-                .append_query_results([vec![markers::Model {
-                    job: SYNTHETICS_WRITE_ONLY.into(),
-                    org_id: META_ORG.into(),
-                    done_at: 500,
-                }]])
-                .append_query_results([Vec::<markers::Model>::new()])
+                .append_query_results([vec![markers::mock_row(
+                    META_ORG,
+                    SYNTHETICS_WRITE_ONLY,
+                    500,
+                )]])
+                .append_query_results([Vec::<crate::table::entity::kv_store::Model>::new()])
                 .into_connection();
             let notice = runner_lease_notice_with(&conn, &config, async { Ok(true) })
                 .await

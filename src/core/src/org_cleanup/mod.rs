@@ -1323,18 +1323,14 @@ async fn delete_org_pipelines(org_id: &str) -> Result<(), anyhow::Error> {
 
 async fn delete_org_secret_store_rows(org_id: &str) -> Result<(), anyhow::Error> {
     use infra::table::{
-        org_secret_consumers, org_secret_value_status, org_secret_values, org_secrets,
-        secret_aliases, secret_arrival_pending, secret_backend_identities,
-        secret_backend_readiness, secret_backends, secret_consumer_auth, secret_dependencies,
-        secret_identity_jobs, secret_prescan_hits, secret_refs, secret_store_job_markers,
+        org_secret_consumers, org_secret_values, org_secrets, secret_aliases,
+        secret_backend_identities, secret_backends, secret_consumer_auth, secret_dependencies,
+        secret_identity_jobs, secret_refs, secret_store_job_markers,
     };
 
     org_secret_consumers::delete_by_org(org_id)
         .await
         .map_err(|e| anyhow::anyhow!("step_delete_db_resources/org_secret_consumers: {e}"))?;
-    org_secret_value_status::delete_by_org(org_id)
-        .await
-        .map_err(|e| anyhow::anyhow!("step_delete_db_resources/org_secret_value_status: {e}"))?;
     org_secret_values::delete_by_org(org_id)
         .await
         .map_err(|e| anyhow::anyhow!("step_delete_db_resources/org_secret_values: {e}"))?;
@@ -1344,12 +1340,6 @@ async fn delete_org_secret_store_rows(org_id: &str) -> Result<(), anyhow::Error>
     secret_aliases::delete_by_org(org_id)
         .await
         .map_err(|e| anyhow::anyhow!("step_delete_db_resources/secret_aliases: {e}"))?;
-    secret_arrival_pending::delete_by_org(org_id)
-        .await
-        .map_err(|e| anyhow::anyhow!("step_delete_db_resources/secret_arrival_pending: {e}"))?;
-    secret_backend_readiness::delete_by_org(org_id)
-        .await
-        .map_err(|e| anyhow::anyhow!("step_delete_db_resources/secret_backend_readiness: {e}"))?;
     secret_identity_jobs::delete_by_org(org_id)
         .await
         .map_err(|e| anyhow::anyhow!("step_delete_db_resources/secret_identity_jobs: {e}"))?;
@@ -1365,9 +1355,6 @@ async fn delete_org_secret_store_rows(org_id: &str) -> Result<(), anyhow::Error>
     secret_dependencies::delete_by_org(org_id)
         .await
         .map_err(|e| anyhow::anyhow!("step_delete_db_resources/secret_dependencies: {e}"))?;
-    secret_prescan_hits::delete_by_org(org_id)
-        .await
-        .map_err(|e| anyhow::anyhow!("step_delete_db_resources/secret_prescan_hits: {e}"))?;
     secret_refs::delete_by_org(org_id)
         .await
         .map_err(|e| anyhow::anyhow!("step_delete_db_resources/secret_refs: {e}"))?;
@@ -2839,10 +2826,6 @@ mod tests {
             include_str!("../../../infra/src/table/org_secret_consumers.rs"),
         ),
         (
-            "infra/src/table/org_secret_value_status.rs",
-            include_str!("../../../infra/src/table/org_secret_value_status.rs"),
-        ),
-        (
             "infra/src/table/org_secret_values.rs",
             include_str!("../../../infra/src/table/org_secret_values.rs"),
         ),
@@ -2879,16 +2862,8 @@ mod tests {
             include_str!("../../../infra/src/table/secret_aliases.rs"),
         ),
         (
-            "infra/src/table/secret_arrival_pending.rs",
-            include_str!("../../../infra/src/table/secret_arrival_pending.rs"),
-        ),
-        (
             "infra/src/table/secret_backend_identities.rs",
             include_str!("../../../infra/src/table/secret_backend_identities.rs"),
-        ),
-        (
-            "infra/src/table/secret_backend_readiness.rs",
-            include_str!("../../../infra/src/table/secret_backend_readiness.rs"),
         ),
         (
             "infra/src/table/secret_backends.rs",
@@ -2905,10 +2880,6 @@ mod tests {
         (
             "infra/src/table/secret_identity_jobs.rs",
             include_str!("../../../infra/src/table/secret_identity_jobs.rs"),
-        ),
-        (
-            "infra/src/table/secret_prescan_hits.rs",
-            include_str!("../../../infra/src/table/secret_prescan_hits.rs"),
         ),
         (
             "infra/src/table/secret_refs.rs",
@@ -5520,19 +5491,15 @@ mod tests {
         position_of("delete_org_service_rows(org_id)");
     }
 
-    const SECRET_STORE_TABLES: [&str; 14] = [
+    const SECRET_STORE_TABLES: [&str; 10] = [
         "org_secret_consumers",
-        "org_secret_value_status",
         "org_secret_values",
         "org_secrets",
         "secret_aliases",
-        "secret_arrival_pending",
-        "secret_backend_readiness",
         "secret_backends",
         "secret_consumer_auth",
         "secret_dependencies",
         "secret_identity_jobs",
-        "secret_prescan_hits",
         "secret_refs",
         "secret_store_job_markers",
     ];
@@ -5552,11 +5519,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_store_teardown_removes_the_orgs_status_and_arrival_rows() {
-        use infra::table::{org_secret_value_status, secret_arrival_pending};
-        use sea_orm::{
-            ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, Set,
-        };
+    async fn test_store_teardown_removes_the_orgs_job_markers_only() {
+        use infra::table::{kv_store, secret_store_job_markers as markers};
 
         if !meta_store().await {
             return;
@@ -5565,70 +5529,32 @@ mod tests {
         let org = format!("t_store_rows_{}", config::utils::time::now_micros());
         let other = format!("{org}_other");
         for o in [&org, &other] {
-            org_secret_value_status::ActiveModel {
-                secret_id: Set(config::ider::ksuid()),
-                org_id: Set(o.clone()),
-                env_id: Set("_org".to_string()),
-                env_incarnation: Set(String::new()),
-                region: Set("r2".to_string()),
-                state: Set("set".to_string()),
-                source: Set("local".to_string()),
-                value_version: Set(1),
-                updated_by: Set("u".to_string()),
-                updated_at: Set(1),
-            }
-            .insert(conn)
-            .await
-            .unwrap();
-            secret_arrival_pending::ActiveModel {
-                org_id: Set(o.clone()),
-                consumer_type: Set("alert_destination".to_string()),
-                consumer_id: Set("d1".to_string()),
-                saved_by: Set("u".to_string()),
-                refs: Set("[]".to_string()),
-                op: Set("post".to_string()),
-                removed_envs: Set("[]".to_string()),
-                arrival_mac: Set(String::new()),
-                reason: Set("gate".to_string()),
-                attempts: Set(0),
-                next_at: Set(1),
-                received_at: Set(1),
-            }
-            .insert(conn)
-            .await
-            .unwrap();
+            markers::insert_value_if_absent_in(conn, o, "prescan", 1, b"[]")
+                .await
+                .unwrap();
+            kv_store::set(o, "user_key", b"v").await.unwrap();
         }
 
         delete_org_secret_store_rows(&org).await.unwrap();
 
-        let status_left = |o: String| async move {
-            org_secret_value_status::Entity::find()
-                .filter(org_secret_value_status::Column::OrgId.eq(o))
-                .count(infra::db::get_orm_client_rw().await)
-                .await
-                .unwrap()
-        };
-        assert_eq!(status_left(org.clone()).await, 0);
-        assert_eq!(status_left(other.clone()).await, 1);
-        assert!(
-            secret_arrival_pending::get_in(conn, &org, "alert_destination", "d1")
-                .await
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            secret_arrival_pending::get_in(conn, &other, "alert_destination", "d1")
+        let marked = |o: String| async move {
+            markers::get_marker_in(infra::db::get_orm_client_rw().await, &o, "prescan")
                 .await
                 .unwrap()
                 .is_some()
-        );
+        };
+        assert!(!marked(org.clone()).await);
+        assert!(marked(other.clone()).await);
+        assert!(kv_store::get(&org, "user_key").await.unwrap().is_some());
         delete_org_secret_store_rows(&other).await.unwrap();
+        for o in [&org, &other] {
+            kv_store::delete(o, "user_key").await.unwrap();
+        }
     }
 
     async fn seed_external_secret_backend(org: &str) -> String {
         use infra::table::entity::{
-            secret_backend_identities, secret_backend_readiness, secret_backends,
-            secret_identity_jobs,
+            secret_backend_identities, secret_backends, secret_identity_jobs,
         };
         use sea_orm::{ActiveModelTrait, Set};
 
@@ -5650,6 +5576,9 @@ mod tests {
             updated_by: Set("u".into()),
             created_at: Set(1),
             updated_at: Set(1),
+            ready_backend_rev: Set("b1".into()),
+            ready_identity_rev: Set("r1".into()),
+            ready_at: Set(1),
             ..Default::default()
         }
         .insert(conn)
@@ -5692,25 +5621,12 @@ mod tests {
         .insert(conn)
         .await
         .unwrap();
-        secret_backend_readiness::ActiveModel {
-            org_id: Set(org.into()),
-            backend_id: Set(id.clone()),
-            identity_rev: Set("r1".into()),
-            backend_rev: Set("b1".into()),
-            passed_at: Set(1),
-        }
-        .insert(conn)
-        .await
-        .unwrap();
         id
     }
 
     #[tokio::test]
     async fn test_store_teardown_preserves_provisioned_identities_and_other_org() {
-        use infra::table::{
-            secret_backend_identities, secret_backend_readiness, secret_backends,
-            secret_identity_jobs,
-        };
+        use infra::table::{secret_backend_identities, secret_backends, secret_identity_jobs};
 
         if !meta_store().await {
             return;
@@ -5730,7 +5646,7 @@ mod tests {
                 retained
             );
             assert_eq!(
-                secret_backend_readiness::get_in(conn, tenant, backend, "r1")
+                secret_backends::get_ready_pass_in(conn, tenant, backend, "r1")
                     .await
                     .unwrap()
                     .is_some(),
