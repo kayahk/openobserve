@@ -24,6 +24,8 @@ use sea_orm::{
 use super::entity::kv_store::{ActiveModel, Column, Entity};
 use crate::{db::get_orm_client_rw, errors::Error};
 
+/// The user `/kv` API refuses every key under this, so org users cannot forge or reset markers.
+pub const KV_NAMESPACE: &str = "secret-store/";
 /// Written to `kv_store` directly: `db::kv` replicates every write to the other regions.
 pub const KEY_PREFIX: &str = "secret-store/job/";
 /// `org_id` of a deployment-wide marker; org cleanup never deletes it.
@@ -178,6 +180,12 @@ pub(crate) fn mock_row(org_id: &str, job: &str, done_at: i64) -> super::entity::
 mod tests {
     use super::*;
     use crate::table::testing::{meta_store, unique};
+
+    #[test]
+    fn every_marker_key_sits_in_the_reserved_kv_namespace() {
+        assert!(KEY_PREFIX.starts_with(KV_NAMESPACE));
+        assert!(key("prescan").starts_with(KV_NAMESPACE));
+    }
 
     #[tokio::test]
     async fn concurrent_boots_write_each_marker_once_and_the_first_time_stands() {
