@@ -31838,6 +31838,8 @@
       "loadFailed": "Impossible de charger les utilisateurs",
       "noStream": "Aucune trace LLM pour l'instant",
       "noStreamHint": "Envoyez des traces depuis une application LLM vers cette organisation pour voir ses utilisateurs ici.",
+      "noLlmSpans": "Aucun span LLM dans {stream} sur cette période",
+      "noLlmSpansHint": "Choisissez une période plus longue ou un autre flux pour voir ses utilisateurs.",
       "sessionsNoTenant": "Sessions n'a pas de filtre de locataire : il liste toutes les sessions de cet utilisateur."
     }
   },
