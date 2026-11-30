@@ -92,6 +92,8 @@ mod session_cleanup;
 #[cfg(feature = "enterprise")]
 pub mod slack_hooks;
 mod slo_maintenance;
+#[cfg(feature = "enterprise")]
+mod sso_sweeper;
 mod stats;
 
 use enrichment_data::enrichment_table::geoip::wait_for_initialization;
@@ -103,6 +105,8 @@ const DRAIN_MAX_BATCHES: usize = 100;
 const ORG_STATUS_LOAD_ATTEMPTS: u32 = 8;
 const ORG_STATUS_LOAD_FIRST_DELAY: Duration = Duration::from_millis(500);
 const ORG_STATUS_LOAD_MAX_DELAY: Duration = Duration::from_secs(30);
+#[cfg(feature = "enterprise")]
+const SSO_EPOCH_ATTEMPTS: u32 = 8;
 
 /// The anomaly claim supervisor's per-tick verdict, pure so the handover rules are testable.
 #[cfg_attr(not(feature = "enterprise"), allow(dead_code))]
@@ -343,6 +347,55 @@ async fn backfill_downtime_ownership() {
     }
 }
 
+/// Records the upgrade epoch, then loads the binding cache; a failed load is only logged.
+#[cfg(feature = "enterprise")]
+async fn load_sso_bindings() -> Result<(), anyhow::Error> {
+    // Before the first load, so every sign-in this build checks comes after the epoch. Without a
+    // readable epoch the node stops, since a later start would record a later one.
+    let started = config::utils::time::now_micros();
+    retry_with_backoff(
+        "record when SSO binding checks started",
+        SSO_EPOCH_ATTEMPTS,
+        ORG_STATUS_LOAD_FIRST_DELAY,
+        ORG_STATUS_LOAD_MAX_DELAY,
+        || db::sso_binding::record_upgrade_epoch(started),
+    )
+    .await?;
+    // A failed load leaves the cache untrusted, which refuses SSO until a reload succeeds.
+    if let Err(e) = db::sso_binding::cache().await {
+        log::error!("[SSO] loading the binding cache failed; SSO sign-ins wait for a reload: {e}");
+    }
+    warn_external_meta_members();
+    if o2_dex::config::get_config().dex_enabled {
+        tokio::task::spawn(config::meta::sso::probe_email_links());
+    }
+    Ok(())
+}
+
+/// With a policy, SSO claims grant `_meta` only through entries that set `may_grant_meta`.
+#[cfg(feature = "enterprise")]
+fn warn_external_meta_members() {
+    use common::infra::config::{ORG_USERS, USERS};
+
+    if o2_dex::config::connector_policy().is_empty() {
+        return;
+    }
+    let external = ORG_USERS
+        .iter()
+        .filter(|row| row.key().starts_with("_meta/"))
+        .filter(|row| {
+            USERS
+                .get(&row.value().email.to_lowercase())
+                .is_some_and(|user| user.user_type.is_external())
+        })
+        .count();
+    if external > 0 {
+        log::warn!(
+            "[SSO] {external} external users are _meta members; a sign-in through a policy entry without may_grant_meta removes that membership"
+        );
+    }
+}
+
 #[cfg(feature = "cloud")]
 async fn get_metering_lock() -> Result<Option<()>, infra::errors::Error> {
     if !LOCAL_NODE.is_scheduler() {
@@ -575,6 +628,15 @@ pub async fn init() -> Result<(), anyhow::Error> {
     db::organization::org_settings_cache()
         .await
         .expect("organization settings cache sync failed");
+    // Subscribed before the load, so a binding change made while it runs is not lost.
+    #[cfg(feature = "enterprise")]
+    let sso_binding_events = {
+        let events = db::sso_binding::subscribe()
+            .await
+            .expect("sso binding watch failed");
+        load_sso_bindings().await?;
+        events
+    };
 
     // watch org users
     tokio::task::spawn(db::user::watch());
@@ -583,6 +645,8 @@ pub async fn init() -> Result<(), anyhow::Error> {
     #[cfg(feature = "enterprise")]
     tokio::task::spawn(db::user::watch_bulk_refresh());
     tokio::task::spawn(db::org_users::watch());
+    #[cfg(feature = "enterprise")]
+    tokio::task::spawn(db::sso_binding::watch(sso_binding_events));
     tokio::task::spawn(db::org_ingestion_tokens::watch());
     tokio::task::spawn(db::org_ingestion_tokens::run_splunk_token_reload());
     tokio::task::spawn(db::organization::watch());
@@ -868,10 +932,8 @@ pub async fn init() -> Result<(), anyhow::Error> {
     // timed annotations) can perform cross-org IDOR checks in O(1).
     tokio::task::spawn(db::dashboards::watch_id_to_org());
 
-    #[cfg(feature = "enterprise")]
-    if LOCAL_NODE.is_ingester() || LOCAL_NODE.is_querier() {
-        tokio::task::spawn(db::session::watch());
-    }
+    // Any node may cache a session it validated, so every node must hear the revocations.
+    tokio::task::spawn(db::session::watch());
     if LOCAL_NODE.is_ingester() || LOCAL_NODE.is_querier() || LOCAL_NODE.is_scheduler() {
         tokio::task::spawn(enrichment_data::enrichment_table::runtime::watch(
             openobserve_core::pipeline::db::recompile_enrichment_table_readers,
@@ -996,7 +1058,6 @@ pub async fn init() -> Result<(), anyhow::Error> {
             .expect("service discovery cache failed");
     }
 
-    #[cfg(feature = "enterprise")]
     if LOCAL_NODE.is_ingester() || LOCAL_NODE.is_querier() || LOCAL_NODE.is_scheduler() {
         db::session::cache()
             .await
@@ -1612,6 +1673,8 @@ pub async fn init() -> Result<(), anyhow::Error> {
     query_history_reaper::run();
     public_dashboards_outbox::run();
     ai_actions_reaper::run();
+    #[cfg(feature = "enterprise")]
+    sso_sweeper::run();
     // Reconciliation is what makes the rolling window actually roll: the
     // ingest pass only ever ADDS, so without this a 7-day SLO's covered_slices
     // climbs past what its window can hold. Also releases expired budget

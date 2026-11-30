@@ -167,6 +167,25 @@ describe("Organizations Service", () => {
     });
   });
 
+  describe("process_subscription with the invitation email's proof", () => {
+    it("sends the proof until an Accept succeeds", async () => {
+      const proof = "a".repeat(43);
+      const held = JSON.stringify({ proof, invite: "tok" });
+      window.sessionStorage.setItem("o2_invite_accept_proof", held);
+      const put = vi.fn().mockResolvedValue({ status: 202 });
+      mockHttp.mockReturnValue({ put } as any);
+      await organizations.process_subscription("tok", "confirm", mockOrgId);
+      put.mockResolvedValue({ status: 200 });
+      await organizations.process_subscription("tok", "confirm", mockOrgId);
+      await organizations.process_subscription("tok", "confirm", mockOrgId);
+      expect(put.mock.calls.map((call) => call[1])).toEqual([
+        { accept_proof: proof },
+        { accept_proof: proof },
+        {},
+      ]);
+    });
+  });
+
   describe("get_associated_members", () => {
     it("should fetch associated members", async () => {
       const mockMembers = {

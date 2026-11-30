@@ -49,8 +49,8 @@ use openobserve_api_management::request::{
     alerts, announcements, authz, dashboards, db_monitoring, downtimes, folders, gen_ai_health,
     ingest_rejections, kv, metrics_usage, model_pricing, organization, public_dashboards,
     query_history, resources, rum_analytics, sample_data, security, service_accounts,
-    service_identity, service_streams, service_versions, short_url, slack, slos, sourcemaps,
-    starter_packs, status, status_pages, stream, synthetics, users,
+    service_identity, service_streams, service_versions, short_url, sign_in_methods, slack, slos,
+    sourcemaps, sso_bindings, starter_packs, status, status_pages, stream, synthetics, users,
 };
 #[cfg(feature = "cloud")]
 use openobserve_api_management::request::{cloud, organization::billing_group};
@@ -427,6 +427,13 @@ pub async fn auth_middleware(request: Request, next: Next) -> Response {
             openobserve_core::ingestion::rejections::RejectionTokenName(token_name),
         );
     }
+    // Upgrade window: a cookie still carrying the password is swapped for a session in place.
+    if auth_info.auth.starts_with("Basic ")
+        && let Some(cookie) = users::session::swap_legacy_cookie(&req_data.headers).await
+        && let Ok(value) = header::HeaderValue::from_str(&cookie.to_string())
+    {
+        response.headers_mut().append(header::SET_COOKIE, value);
+    }
     response
 }
 
@@ -741,6 +748,7 @@ fn is_secret_field(name: &str) -> bool {
         "url" | "endpoint" | "auth" | "authorization" | "cookie" | "passcode"
     ) || name.ends_with("headers")
         || name.ends_with("token")
+        || name.ends_with("proof")
         || SECRET_KEYS.iter().any(|key| name.ends_with(key))
         || ["password", "secret", "credential"]
             .iter()
@@ -1437,6 +1445,8 @@ pub fn config_routes() -> Router {
         .route("/dex_login", get(status::dex_login))
         .route("/dex_refresh", get(status::refresh_token_with_dex))
         .route("/token", post(users::service_accounts::exchange_token))
+        .route("/sso_code/verify", post(status::sso_link::verify_code))
+        .route("/sso_code/resend", post(status::sso_link::resend_code))
 }
 
 /// Create main API service routes
@@ -1615,6 +1625,28 @@ fn service_route_table() -> Router {
         .route("/{org_id}/users/roles", get(users::list_roles))
         .route("/invites", get(users::list_invitations))
         .route("/invites/{token}", delete(users::decline_invitation))
+
+        // SSO identity bindings, instance admins only
+        .route("/{org_id}/sso_bindings", get(sso_bindings::list))
+        .route("/{org_id}/sso_bindings/seed", post(sso_bindings::seed))
+        .route("/{org_id}/sso_bindings/allow", post(sso_bindings::allow))
+        .route("/{org_id}/sso_bindings/remap", post(sso_bindings::remap))
+        .route(
+            "/{org_id}/sso_bindings/republish",
+            post(sso_bindings::republish),
+        )
+        .route("/{org_id}/sso_bindings/{id}", put(sso_bindings::update))
+
+        // SSO sign-in methods at an org's verified domains, org admins only
+        .route("/{org_id}/settings/sign_in_methods", get(sign_in_methods::list))
+        .route("/{org_id}/settings/sign_in_methods/retire", post(sign_in_methods::retire))
+        .route("/{org_id}/settings/sign_in_methods/restore", post(sign_in_methods::restore))
+        .route(
+            "/{org_id}/settings/sign_in_methods/allow_again",
+            post(sign_in_methods::allow_again),
+        )
+        .route("/{org_id}/settings/sign_in_methods/refused", get(sign_in_methods::refused))
+        .route("/{org_id}/settings/sign_in_methods/refused/{key}/allow", post(sign_in_methods::allow))
 
         // Organizations
         .route("/organizations", get(organization::org::organizations).post(organization::org::create_org))
@@ -4374,9 +4406,9 @@ mod tests {
         let body = audited(
             Method::PUT,
             "api/default/settings",
-            r#"{"items":[{"api_key":"k-1"}],"config":{"client_secret":"s-1","access_token":"t-1","passcode":"p-1","name":"kept"},"max_tokens":5}"#,
+            r#"{"items":[{"api_key":"k-1"}],"config":{"client_secret":"s-1","access_token":"t-1","passcode":"p-1","name":"kept"},"accept_proof":"a-1","max_tokens":5}"#,
         );
-        for secret in ["k-1", "s-1", "t-1", "p-1"] {
+        for secret in ["k-1", "s-1", "t-1", "p-1", "a-1"] {
             assert!(!body.contains(secret), "{secret} leaked: {body}");
         }
         assert!(
@@ -5143,6 +5175,7 @@ mod tests {
                 "editor_suggest_mode",
                 "native_login_enabled",
                 "sso_enabled",
+                "sso_link_lifetime_minutes",
                 "telemetry_enabled",
             ],
             "unauthenticated /config must expose exactly the login-page bootstrap fields"
